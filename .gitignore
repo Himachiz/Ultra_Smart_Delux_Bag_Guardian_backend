@@ -1,0 +1,7 @@
+.env
+.env.example
+data/
+deploy/
+pretrained_models/
+__pycache__
+__init__.py
