@@ -34,7 +34,7 @@ VECTORS_DIR = DATA_DIR / "vectors"
 ENROLL_CLIPS_DIR = DATA_DIR / "enroll_clips"
 SOUNDS_DIR = DATA_DIR / "sounds"
 MODELS_DIR = BASE_DIR / "pretrained_models"
-DB_PATH = DATA_DIR / "app.db"
+STORE_PATH = DATA_DIR / "store.json"
 
 # Security & CORS settings
 API_KEY = os.getenv("API_KEY", "").strip()
@@ -62,12 +62,11 @@ DEFAULT_SIMILARITY_THRESHOLD = float(os.getenv("SIMILARITY_THRESHOLD", "0.55"))
 ECAPA_MODEL_SOURCE = os.getenv("ECAPA_MODEL_SOURCE", "speechbrain/spkrec-ecapa-voxceleb")
 WHISPER_MODEL_SIZE = os.getenv("WHISPER_MODEL_SIZE", "base")  # Multilingual (Thai + English)
 
-# NETPIE 2020 REST API settings
+# Optional NETPIE 2020 REST API settings (only used for outbound commands if needed)
 NETPIE_API_BASE = os.getenv("NETPIE_API_BASE", "https://api.netpie.io/v2/device").rstrip("/")
 NETPIE_CLIENT_ID = os.getenv("NETPIE_CLIENT_ID", "").strip()
 NETPIE_TOKEN = os.getenv("NETPIE_TOKEN", "").strip()
 NETPIE_DEVICE_NAME = os.getenv("NETPIE_DEVICE_NAME", "gateway01").strip() or "gateway01"
-NETPIE_AUTO_POLL_SECONDS = float(os.getenv("NETPIE_AUTO_POLL_SECONDS", "5"))
 
 
 def ensure_directories() -> None:

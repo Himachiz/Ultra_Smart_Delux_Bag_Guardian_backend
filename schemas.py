@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from typing import Any
 from pydantic import BaseModel, Field
 
 
@@ -72,12 +71,6 @@ class VerificationResult(BaseModel):
     timestamp: str
 
 
-class TelemetryCreateRequest(BaseModel):
-    source: str = Field(default="gateway01", description="Device or client name")
-    event_type: str = Field(default="sensor", description="Category of stored data (e.g. sensor, alert, note)")
-    data: dict[str, Any] = Field(description="Arbitrary JSON data to store in SQLite")
-
-
 class NetpieCommandRequest(BaseModel):
     command: str = Field(
         description='Command to send to ESP32 via NETPIE (e.g. "record start", "record stop", "volume 60", "sound play verified.wav")'
@@ -86,5 +79,3 @@ class NetpieCommandRequest(BaseModel):
         default=None,
         description="Optional override for target gateway device name (defaults to NETPIE_DEVICE_NAME)",
     )
-
-

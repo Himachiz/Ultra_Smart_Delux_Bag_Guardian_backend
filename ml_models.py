@@ -183,8 +183,22 @@ class AudioMLPipeline:
         """Run ECAPA-TDNN on 16kHz mono float32 audio and return a [192] float32 vector."""
         import torch
 
+        audio = np.asarray(waveform_16k, dtype=np.float32)
+        # Cap ECAPA-TDNN input to the loudest 8-second window so >10s recordings don't spike VM CPU/RAM
+        max_samples = 8 * TARGET_SAMPLE_RATE
+        if audio.size > max_samples:
+            step = TARGET_SAMPLE_RATE // 2
+            best_idx = 0
+            best_energy = -1.0
+            for start in range(0, audio.size - max_samples + 1, step):
+                energy = float(np.dot(audio[start : start + max_samples], audio[start : start + max_samples]))
+                if energy > best_energy:
+                    best_energy = energy
+                    best_idx = start
+            audio = audio[best_idx : best_idx + max_samples]
+
         classifier = self._load_ecapa()
-        tensor = torch.from_numpy(np.asarray(waveform_16k, dtype=np.float32)).unsqueeze(0)
+        tensor = torch.from_numpy(audio).unsqueeze(0)
         with torch.no_grad():
             emb = classifier.encode_batch(tensor)
         vec = emb.squeeze().detach().cpu().numpy().astype(np.float32).reshape(-1)
@@ -206,7 +220,7 @@ class AudioMLPipeline:
         segments, info = model.transcribe(
             audio,
             language=lang_hint,
-            beam_size=5,
+            beam_size=2,
             vad_filter=True,
             vad_parameters={"min_silence_duration_ms": 250},
             condition_on_previous_text=False,
@@ -218,7 +232,7 @@ class AudioMLPipeline:
             segments, info = model.transcribe(
                 audio,
                 language=lang_hint,
-                beam_size=5,
+                beam_size=2,
                 vad_filter=False,
                 condition_on_previous_text=False,
             )

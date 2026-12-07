@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import logging
 import secrets
-from typing import Annotated, Any, AsyncIterator, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
 from fastapi import (
@@ -27,12 +26,13 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
+from starlette.requests import ClientDisconnect
 
 from audio_utils import InvalidAudioError, load_wav_bytes_to_16k_mono
-from config import ALLOWED_ORIGINS, API_KEY, DB_PATH, ENABLE_DOCS, NETPIE_AUTO_POLL_SECONDS
+from config import ALLOWED_ORIGINS, API_KEY, ENABLE_DOCS
 from ml_models import check_word_match, cosine_similarity, ml_pipeline
-from netpie_client import NetpieError, fetch_netpie_shadow, is_netpie_configured, send_netpie_command
-from schemas import NetpieCommandRequest, StateUpdateRequest, TelemetryCreateRequest
+from netpie_client import NetpieError, send_netpie_command
+from schemas import NetpieCommandRequest, StateUpdateRequest
 from store import store
 
 LOCAL_TZ = timezone(timedelta(hours=7))  # Thailand ICT (UTC+7)
@@ -67,7 +67,7 @@ def verify_api_key(
 
 
 class RealtimeHub:
-    """Broadcasts SQLite state, audio verification/enrollment, and telemetry events to live WebSockets."""
+    """Broadcasts state and audio verification/enrollment events to live WebSockets."""
 
     def __init__(self) -> None:
         self._clients: set[WebSocket] = set()
@@ -95,53 +95,14 @@ class RealtimeHub:
 
 hub = RealtimeHub()
 
-
-async def _netpie_poll_loop() -> None:
-    """Background task: periodically query NETPIE Shadow and save new updates into SQLite with timestamp."""
-    logger.info("NETPIE auto-poller started (interval=%.1fs).", NETPIE_AUTO_POLL_SECONDS)
-    while True:
-        try:
-            shadow = await fetch_netpie_shadow()
-            record, inserted = store.save_netpie_shadow(shadow, skip_if_unchanged=True)
-            if inserted:
-                await hub.broadcast("netpie_sensor", {"record": record})
-                logger.info(
-                    "Saved NETPIE shadow update (rev=%s, recorded_at=%s).",
-                    record["netpie_rev"],
-                    record["recorded_at"],
-                )
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            logger.debug("NETPIE poll skipped/failed: %s", exc)
-        await asyncio.sleep(NETPIE_AUTO_POLL_SECONDS)
-
-
-@asynccontextmanager
-async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    poller_task: asyncio.Task[None] | None = None
-    if NETPIE_AUTO_POLL_SECONDS > 0 and is_netpie_configured():
-        poller_task = asyncio.create_task(_netpie_poll_loop())
-    try:
-        yield
-    finally:
-        if poller_task is not None:
-            poller_task.cancel()
-            try:
-                await poller_task
-            except asyncio.CancelledError:
-                pass
-
-
 app = FastAPI(
-    title="ESP32 Voice Vector & Keyword Verification Backend (SQLite + Realtime)",
+    title="ESP32 Voice Vector & Keyword Verification Backend",
     description=(
-        "FastAPI + SQLite (WAL) backend for Phase 1 Multi-Clip Enrollment (ECAPA-TDNN -> Average & L2-Norm [192] .npy), "
+        "FastAPI backend for Phase 1 Multi-Clip Enrollment (ECAPA-TDNN -> Average & L2-Norm [192] .npy), "
         "Phase 2 Speaker + Spoken-Word Verification (Faster-Whisper Thai/English) returning WAV playback to ESP32, "
-        "NETPIE Shadow sensor querying + timestamped SQLite storage, and real-time WebSocket updates."
+        "and real-time WebSocket updates."
     ),
-    version="1.2.0",
-    lifespan=lifespan,
+    version="1.3.0",
     docs_url="/docs" if ENABLE_DOCS else None,
     redoc_url="/redoc" if ENABLE_DOCS else None,
     openapi_url="/openapi.json" if ENABLE_DOCS else None,
@@ -175,7 +136,6 @@ def _snapshot() -> dict[str, Any]:
         "state": store.get_state(),
         "profiles": store.list_profiles(),
         "sounds": store.list_sounds(),
-        "latest_netpie": store.get_latest_netpie_log(),
     }
 
 
@@ -188,18 +148,23 @@ async def _extract_wav_bytes_from_request(
     1) multipart/form-data (`file` field - Swagger UI, frontend, curl -F)
     2) raw HTTP POST body (`Content-Type: audio/wav` or `application/octet-stream` - ESP32 HTTPClient)
     """
-    if file is not None:
-        return await file.read()
+    try:
+        if file is not None:
+            return await file.read()
 
-    content_type = (request.headers.get("content-type") or "").lower()
-    if "multipart/form-data" in content_type:
-        form = await request.form()
-        for item in form.values():
-            if hasattr(item, "read"):
-                return await item.read()  # type: ignore[no-any-return]
-        raise HTTPException(status_code=400, detail="Multipart request missing WAV 'file' field.")
+        content_type = (request.headers.get("content-type") or "").lower()
+        if "multipart/form-data" in content_type:
+            form = await request.form()
+            for item in form.values():
+                if hasattr(item, "read"):
+                    return await item.read()  # type: ignore[no-any-return]
+            raise HTTPException(status_code=400, detail="Multipart request missing WAV 'file' field.")
 
-    body = await request.body()
+        body = await request.body()
+    except ClientDisconnect as exc:
+        client_ip = request.client.host if request.client else "unknown"
+        logger.warning("ESP32/client (%s) disconnected mid-upload before WAV finished.", client_ip)
+        raise HTTPException(status_code=499, detail="Client disconnected during audio upload.") from exc
     if not body:
         raise HTTPException(
             status_code=400,
@@ -244,8 +209,7 @@ def health_check() -> dict[str, object]:
     state = store.get_state()
     return {
         "status": "ok",
-        "database": "sqlite",
-        "db_file": DB_PATH.name,
+        "storage": "filesystem",
         "train": state["train"],
         "profiles_count": len(store.list_profiles()),
         "sounds_count": len(store.list_sounds()),
@@ -279,7 +243,7 @@ async def update_state(payload: StateUpdateRequest) -> dict[str, object]:
 
 
 # =====================================================================
-# Voice Profiles / Master Vector Store (.npy + SQLite) Endpoints
+# Voice Profiles / Master Vector Store (.npy) Endpoints
 # =====================================================================
 @router.get("/profiles")
 @router.get("/api/profiles")
@@ -323,7 +287,7 @@ async def delete_profile(profile_id: str) -> dict[str, object]:
 
 
 # =====================================================================
-# Playback Sounds (.wav + SQLite) Endpoints
+# Playback Sounds (.wav) Endpoints
 # =====================================================================
 @router.get("/sounds")
 @router.get("/api/sounds")
@@ -389,15 +353,15 @@ async def delete_sound(sound_id: str) -> dict[str, object]:
 
 
 # =====================================================================
-# SQLite History Logs & Custom Telemetry Endpoints
+# Recent Audio Logs (In-Memory Only) & Outbound Gateway Command
 # =====================================================================
 @router.get("/logs")
 @router.get("/api/logs")
 def get_audio_logs(
-    limit: Annotated[int, Query(ge=1, le=500)] = 50,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
     mode: Annotated[Literal["enroll", "verify"] | None, Query()] = None,
 ) -> dict[str, object]:
-    """Fetch historical voice enrollment and verification logs from SQLite."""
+    """Fetch recent in-memory voice enrollment and verification events."""
     return {"logs": store.list_audio_logs(limit=limit, mode=mode)}
 
 
@@ -405,96 +369,6 @@ def get_audio_logs(
 @router.delete("/api/logs")
 def clear_audio_logs() -> dict[str, object]:
     deleted = store.clear_audio_logs()
-    return {"deleted_rows": deleted}
-
-
-@router.post("/telemetry")
-@router.post("/api/telemetry")
-async def create_telemetry(payload: TelemetryCreateRequest) -> dict[str, object]:
-    """Store arbitrary sensor/device/application JSON data into SQLite and push over WebSocket."""
-    entry = store.add_telemetry(
-        source=payload.source,
-        event_type=payload.event_type,
-        data=payload.data,
-    )
-    await hub.broadcast("telemetry", {"entry": entry})
-    return {"entry": entry}
-
-
-@router.get("/telemetry")
-@router.get("/api/telemetry")
-def get_telemetry(
-    limit: Annotated[int, Query(ge=1, le=500)] = 50,
-    event_type: Annotated[str | None, Query()] = None,
-) -> dict[str, object]:
-    """Fetch stored sensor/custom telemetry records from SQLite."""
-    return {"telemetry": store.list_telemetry(limit=limit, event_type=event_type)}
-
-
-# =====================================================================
-# NETPIE Query, Timestamped SQLite Storage & Command Endpoints
-# =====================================================================
-@router.get("/netpie/shadow")
-@router.get("/api/netpie/shadow")
-@router.post("/netpie/sync")
-@router.post("/api/netpie/sync")
-async def query_and_store_netpie_shadow(
-    save: Annotated[bool, Query(description="Store queried NETPIE data + timestamp into SQLite")] = True,
-    skip_if_unchanged: Annotated[
-        bool,
-        Query(description="If true, only insert a new SQLite row when NETPIE shadow rev/modified changed"),
-    ] = False,
-) -> dict[str, object]:
-    """
-    Query current sensor data from NETPIE Shadow API and store it with timestamps in SQLite.
-    """
-    try:
-        shadow = await fetch_netpie_shadow()
-    except NetpieError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-
-    if not save:
-        return {
-            "saved": False,
-            "queried_at": _utc_now(),
-            "shadow": shadow,
-        }
-
-    record, inserted = store.save_netpie_shadow(shadow, skip_if_unchanged=skip_if_unchanged)
-    if inserted:
-        await hub.broadcast("netpie_sensor", {"record": record})
-    return {
-        "saved": inserted,
-        "record": record,
-    }
-
-
-@router.get("/netpie/latest")
-@router.get("/api/netpie/latest")
-def get_latest_netpie_record() -> dict[str, object]:
-    """Return the latest stored NETPIE sensor record (with timestamp) from SQLite."""
-    return {"record": store.get_latest_netpie_log()}
-
-
-@router.get("/netpie/history")
-@router.get("/api/netpie/history")
-def get_netpie_history(
-    limit: Annotated[int, Query(ge=1, le=1000)] = 50,
-    since_ms: Annotated[int | None, Query(description="Filter recorded_at_ms >= since_ms")] = None,
-    until_ms: Annotated[int | None, Query(description="Filter recorded_at_ms <= until_ms")] = None,
-) -> dict[str, object]:
-    """Query historical NETPIE sensor records stored in SQLite (ordered newest first, each with timestamps)."""
-    records = store.list_netpie_logs(limit=limit, since_ms=since_ms, until_ms=until_ms)
-    return {
-        "count": len(records),
-        "records": records,
-    }
-
-
-@router.delete("/netpie/history")
-@router.delete("/api/netpie/history")
-def clear_netpie_history() -> dict[str, object]:
-    deleted = store.clear_netpie_logs()
     return {"deleted_rows": deleted}
 
 
@@ -533,9 +407,9 @@ async def process_esp32_audio(
 ) -> Response:
     """
     Main endpoint called by ESP32 via HTTP POST with 16kHz WAV microphone recording:
-    - If train == 1: Encodes clip with ECAPA-TDNN -> [192] float, buffers 3-5 clips, averages & L2-normalizes -> saves .npy & logs to SQLite.
+    - If train == 1: Encodes clip with ECAPA-TDNN -> [192] float, buffers 3-5 clips, averages & L2-normalizes -> saves .npy.
     - If train == 0: Checks speaker similarity against selected .npy vector AND checks spoken word via Faster-Whisper,
-      logs result to SQLite, broadcasts real-time WebSocket event, and outputs WAV playback bytes to ESP32 if verified!
+      broadcasts real-time WebSocket event, and outputs WAV playback bytes to ESP32 if verified!
     """
     raw_wav = await _extract_wav_bytes_from_request(request, file=file)
 

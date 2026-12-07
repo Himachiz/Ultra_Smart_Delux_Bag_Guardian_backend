@@ -31,51 +31,6 @@ def _auth_headers() -> dict[str, str]:
     return {"Authorization": f"Device {NETPIE_CLIENT_ID}:{NETPIE_TOKEN}"}
 
 
-def epoch_ms_to_iso_ict(epoch_val: int | float | None) -> str | None:
-    """Convert NETPIE `modified` timestamp (ms or s) to ISO-8601 UTC+7 string."""
-    if not epoch_val:
-        return None
-    val = float(epoch_val)
-    # NETPIE `modified` is typically epoch milliseconds (13 digits)
-    seconds = val / 1000.0 if val > 1e11 else val
-    return datetime.fromtimestamp(seconds, tz=LOCAL_TZ).isoformat()
-
-
-async def fetch_netpie_shadow() -> dict[str, Any]:
-    """
-    Query latest Device Shadow JSON from NETPIE 2020 REST API:
-    GET https://api.netpie.io/v2/device/shadow/data
-    Does NOT interrupt the ESP32's MQTT connection.
-    """
-    headers = _auth_headers()
-    url = f"{NETPIE_API_BASE}/shadow/data"
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.get(url, headers=headers)
-    except httpx.RequestError as exc:
-        raise NetpieError(f"Failed to reach NETPIE API: {exc}", status_code=502) from exc
-
-    if resp.status_code != 200:
-        raise NetpieError(
-            f"NETPIE API returned HTTP {resp.status_code}: {resp.text[:300]}",
-            status_code=502 if resp.status_code >= 500 else resp.status_code,
-        )
-
-    payload = resp.json()
-    if not isinstance(payload, dict):
-        raise NetpieError("Unexpected non-JSON-object response from NETPIE shadow API.")
-
-    raw_data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
-    modified_raw = payload.get("modified")
-    return {
-        "device_id": str(payload.get("deviceid") or NETPIE_CLIENT_ID),
-        "rev": payload.get("rev"),
-        "modified_raw": modified_raw,
-        "netpie_modified_at": epoch_ms_to_iso_ict(modified_raw),
-        "data": raw_data,
-    }
-
-
 async def send_netpie_command(command_text: str, device_name: str | None = None) -> dict[str, Any]:
     """
     Publish a command message to the ESP32 Gateway via NETPIE REST API:
