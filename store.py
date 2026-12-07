@@ -439,9 +439,10 @@ class BackendStore:
 
     def load_master_vector(self, profile_id: str) -> tuple[np.ndarray, dict[str, Any]]:
         with self._lock:
-            meta = self._profiles.get(profile_id)
+            pid = slugify_id(profile_id, fallback="default_voice")
+            meta = self._profiles.get(pid)
             if meta is None:
-                raise KeyError(f"Voice profile '{profile_id}' not found.")
+                raise KeyError(f"Voice profile '{pid}' not found.")
             npy_path = VECTORS_DIR / meta["npy_file"]
             if not npy_path.exists():
                 raise FileNotFoundError(f"Master vector file missing on disk: {npy_path.name}")
@@ -450,13 +451,14 @@ class BackendStore:
 
     def delete_profile(self, profile_id: str) -> None:
         with self._lock:
-            meta = self._profiles.pop(profile_id, None)
+            pid = slugify_id(profile_id, fallback="default_voice")
+            meta = self._profiles.pop(pid, None)
             if meta is None:
-                raise KeyError(f"Voice profile '{profile_id}' not found.")
+                raise KeyError(f"Voice profile '{pid}' not found.")
             (VECTORS_DIR / meta["npy_file"]).unlink(missing_ok=True)
-            self._clear_pending(profile_id)
+            self._clear_pending(pid)
 
-            if self._state.get("selected_profile_id") == profile_id:
+            if self._state.get("selected_profile_id") == pid:
                 remaining = self.list_profiles()
                 self._state["selected_profile_id"] = remaining[0]["id"] if remaining else None
                 self._state["updated_at"] = _utc_now_iso()

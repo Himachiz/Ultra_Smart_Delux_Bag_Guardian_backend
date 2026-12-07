@@ -70,12 +70,3 @@ class VerificationResult(BaseModel):
     play_sound_url: str | None = None
     timestamp: str
 
-
-class NetpieCommandRequest(BaseModel):
-    command: str = Field(
-        description='Command to send to ESP32 via NETPIE (e.g. "record start", "record stop", "volume 60", "sound play verified.wav")'
-    )
-    device_name: str | None = Field(
-        default=None,
-        description="Optional override for target gateway device name (defaults to NETPIE_DEVICE_NAME)",
-    )

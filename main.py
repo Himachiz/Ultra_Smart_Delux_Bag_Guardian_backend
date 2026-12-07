@@ -31,8 +31,7 @@ from starlette.requests import ClientDisconnect
 from audio_utils import InvalidAudioError, load_wav_bytes_to_16k_mono
 from config import ALLOWED_ORIGINS, API_KEY, ENABLE_DOCS
 from ml_models import check_word_match, cosine_similarity, ml_pipeline
-from netpie_client import NetpieError, send_netpie_command
-from schemas import NetpieCommandRequest, StateUpdateRequest
+from schemas import StateUpdateRequest
 from store import store
 
 LOCAL_TZ = timezone(timedelta(hours=7))  # Thailand ICT (UTC+7)
@@ -353,7 +352,7 @@ async def delete_sound(sound_id: str) -> dict[str, object]:
 
 
 # =====================================================================
-# Recent Audio Logs (In-Memory Only) & Outbound Gateway Command
+# Recent Audio Logs (In-Memory Only)
 # =====================================================================
 @router.get("/logs")
 @router.get("/api/logs")
@@ -370,19 +369,6 @@ def get_audio_logs(
 def clear_audio_logs() -> dict[str, object]:
     deleted = store.clear_audio_logs()
     return {"deleted_rows": deleted}
-
-
-@router.post("/netpie/command")
-@router.post("/api/netpie/command")
-async def publish_command_to_netpie(payload: NetpieCommandRequest) -> dict[str, object]:
-    """Send a command (e.g. 'record start', 'volume 60') to the ESP32 Gateway via NETPIE REST API."""
-    try:
-        return await send_netpie_command(
-            command_text=payload.command,
-            device_name=payload.device_name,
-        )
-    except NetpieError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 # =====================================================================

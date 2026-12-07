@@ -62,12 +62,6 @@ DEFAULT_SIMILARITY_THRESHOLD = float(os.getenv("SIMILARITY_THRESHOLD", "0.55"))
 ECAPA_MODEL_SOURCE = os.getenv("ECAPA_MODEL_SOURCE", "speechbrain/spkrec-ecapa-voxceleb")
 WHISPER_MODEL_SIZE = os.getenv("WHISPER_MODEL_SIZE", "base")  # Multilingual (Thai + English)
 
-# Optional NETPIE 2020 REST API settings (only used for outbound commands if needed)
-NETPIE_API_BASE = os.getenv("NETPIE_API_BASE", "https://api.netpie.io/v2/device").rstrip("/")
-NETPIE_CLIENT_ID = os.getenv("NETPIE_CLIENT_ID", "").strip()
-NETPIE_TOKEN = os.getenv("NETPIE_TOKEN", "").strip()
-NETPIE_DEVICE_NAME = os.getenv("NETPIE_DEVICE_NAME", "gateway01").strip() or "gateway01"
-
 
 def ensure_directories() -> None:
     for directory in (DATA_DIR, VECTORS_DIR, ENROLL_CLIPS_DIR, SOUNDS_DIR, MODELS_DIR):
