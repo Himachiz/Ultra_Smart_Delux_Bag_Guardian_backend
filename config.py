@@ -46,6 +46,9 @@ ALLOWED_ORIGINS: list[str] = (
 )
 ENABLE_DOCS = os.getenv("ENABLE_DOCS", "true").strip().lower() in ("1", "true", "yes")
 
+# Optional Discord incoming webhook for unauthorized verification alerts.
+DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL", "").strip()
+
 # Audio & Embedding constants (matching Phase 1 diagram)
 TARGET_SAMPLE_RATE = 16000
 EMBEDDING_DIM = 192  # ECAPA-TDNN output: 1x [192] float32 (~768 B)

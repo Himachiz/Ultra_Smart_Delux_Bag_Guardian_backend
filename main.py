@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+import json
 import logging
 import secrets
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
+from urllib.request import Request as UrlRequest, urlopen
 
 from fastapi import (
     APIRouter,
@@ -29,7 +31,7 @@ from fastapi.security import APIKeyHeader
 from starlette.requests import ClientDisconnect
 
 from audio_utils import InvalidAudioError, load_wav_bytes_to_16k_mono
-from config import ALLOWED_ORIGINS, API_KEY, ENABLE_DOCS
+from config import ALLOWED_ORIGINS, API_KEY, DISCORD_WEBHOOK_URL, ENABLE_DOCS
 from ml_models import check_word_match, cosine_similarity, ml_pipeline
 from schemas import StateUpdateRequest
 from store import store
@@ -136,6 +138,30 @@ def _snapshot() -> dict[str, Any]:
         "profiles": store.list_profiles(),
         "sounds": store.list_sounds(),
     }
+
+
+async def _send_discord_unauthorized_alert() -> None:
+    """Send a generic optional Discord alert without exposing verification details."""
+    if not DISCORD_WEBHOOK_URL:
+        return
+
+    payload = {"content": "BAGGUARD alert: unauthorized access detected."}
+
+    def _post() -> None:
+        body = json.dumps(payload).encode("utf-8")
+        request = UrlRequest(
+            DISCORD_WEBHOOK_URL,
+            data=body,
+            headers={"Content-Type": "application/json", "User-Agent": "BAGGUARD/1.0"},
+            method="POST",
+        )
+        with urlopen(request, timeout=10) as response:
+            response.read()
+
+    try:
+        await asyncio.to_thread(_post)
+    except Exception:
+        logger.exception("Failed to send unauthorized alert to Discord")
 
 
 async def _extract_wav_bytes_from_request(
@@ -495,6 +521,8 @@ async def process_esp32_audio(
     }
     logged_result = store.record_audio_log(result_payload)
     await hub.broadcast("audio_verify", {"result": logged_result, **_snapshot()})
+    if not verified:
+        await _send_discord_unauthorized_alert()
 
     logger.info(
         "Verification: verified=%s | speaker=%s (sim=%.4f >= %.2f) | word=%s (heard=%r vs target=%r)",
